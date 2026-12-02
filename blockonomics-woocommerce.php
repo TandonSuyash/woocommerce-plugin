@@ -611,43 +611,61 @@ function blockonomics_plugin_activation() {
 }
 
 /**
- * Ask the merchant for a wordpress.org review on the Dashboard and the Blockonomics settings page.
+ * Decide whether the review notice should be shown on the current admin page.
  * blockonomics_review_show_after: time after which to show the notice, or 'done' to never show it again.
- * blockonomics_review_shown: how many times the merchant has responded to the notice.
+ * blockonomics_review_responses: how many times the merchant has responded to the notice.
  */
-function blockonomics_review_notice() {
+function blockonomics_review_notice_is_due() {
     if (!current_user_can('manage_options')) {
-        return;
+        return false;
+    }
+
+    // Only start counting once the plugin is set up
+    if (empty(get_option('blockonomics_api_key'))) {
+        return false;
     }
 
     $show_after = get_option('blockonomics_review_show_after');
     if ($show_after === false) {
-        // First admin page load, start the 7 day wait. This also covers merchants who just updated the plugin.
+        // First admin page load after setup, start the 7 day wait. This also covers merchants who just updated the plugin.
         add_option('blockonomics_review_show_after', time() + 7 * DAY_IN_SECONDS);
-        return;
+        return false;
     }
     if ($show_after === 'done' || time() < (int) $show_after) {
-        return;
+        return false;
     }
 
     $tab = isset($_GET['tab']) ? sanitize_key($_GET['tab']) : '';
     $section = isset($_GET['section']) ? sanitize_key($_GET['section']) : '';
     $is_settings_page = ($tab === 'checkout' && $section === 'blockonomics');
     $screen = get_current_screen();
-    if (!$screen || ($screen->id !== 'dashboard' && !$is_settings_page)) {
+    return $screen && ($screen->id === 'dashboard' || $is_settings_page);
+}
+
+// Load the notice styles and script early enough to be printed in the page head
+function blockonomics_review_notice_assets() {
+    if (!blockonomics_review_notice_is_due()) {
         return;
     }
 
     $version = get_plugin_data(__FILE__)['Version'];
-    $logo_url = plugins_url('img/logo.png', __FILE__);
-    include plugin_dir_path(__FILE__) . 'templates' . DIRECTORY_SEPARATOR . 'blockonomics_review_notice.php';
-
     wp_enqueue_style('bnomics-review-notice', plugins_url('css/review-notice.css', __FILE__), array(), $version);
     wp_enqueue_script('bnomics-review-notice', plugins_url('js/review-notice.js', __FILE__), array(), $version, true);
     wp_localize_script('bnomics-review-notice', 'bnomicsReview', array(
         'ajaxurl' => admin_url('admin-ajax.php'),
         'nonce'   => wp_create_nonce('blockonomics_review')
     ));
+}
+add_action('admin_enqueue_scripts', 'blockonomics_review_notice_assets');
+
+// Ask the merchant for a wordpress.org review on the Dashboard and the Blockonomics settings page
+function blockonomics_review_notice() {
+    if (!blockonomics_review_notice_is_due()) {
+        return;
+    }
+
+    $logo_url = plugins_url('img/logo.png', __FILE__);
+    include plugin_dir_path(__FILE__) . 'templates' . DIRECTORY_SEPARATOR . 'blockonomics_review_notice.php';
 }
 add_action('admin_notices', 'blockonomics_review_notice');
 
@@ -659,8 +677,8 @@ function blockonomics_review_notice_ajax() {
     }
 
     $review_action = isset($_POST['review_action']) ? sanitize_text_field(wp_unslash($_POST['review_action'])) : '';
-    $responses = (int) get_option('blockonomics_review_shown', 0) + 1;
-    update_option('blockonomics_review_shown', $responses);
+    $responses = (int) get_option('blockonomics_review_responses', 0) + 1;
+    update_option('blockonomics_review_responses', $responses);
 
     // Review left, or the 3rd response: never show again. Anything else: snooze for 14 days.
     if ($review_action === 'done' || $responses >= 3) {
@@ -695,7 +713,7 @@ function blockonomics_uninstall_hook() {
     delete_option('blockonomics_temp_wallet_id');
     delete_option('blockonomics_temp_wallet_ids');
     delete_option('blockonomics_review_show_after');
-    delete_option('blockonomics_review_shown');
+    delete_option('blockonomics_review_responses');
 
     global $wpdb;
     // drop blockonomics_orders & blockonomics_payments on uninstallation
